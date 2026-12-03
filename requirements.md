@@ -11,29 +11,3 @@ The system should maintain the state of submitted jobs so that their progress an
 
 
 
-task, priority -> 
-based on input order.
-
-Entities
-Job
-    function:
-    priority
-    status
-
-JobScheduler
-    list of submitted job - sorted through priority
-    map<jobId, Job> -> status
-
-POST /api/v1/job 
-{
-    name:
-    type:   PAYROLL,   
-               HR
-              LEAVE        
-}
--> jobId
-
-GET /api/v1/job/id=?
--> {id, name, status}
-
-

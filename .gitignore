@@ -1,8 +1,9 @@
 JobScheduler
+JobScheduler_http
 *.o
+*.class
 *.dSYM/
 .vscode/
+.github/modernize/
+target/
 .DS_Store
-
-# other iterations - not submitted yet
-JobScheduler_v*.cpp

@@ -19,16 +19,17 @@ enum class PRIORITY {
 enum class STATUS {
     PENDING,
     RUNNING,
-    COMPLETED
+    COMPLETED,
+    FAILED
 };
 
 class Job {
-    public:
-    int jobId;
-    PRIORITY priority;
+public:
+    int id = 0;
     string jobName;
-    STATUS status;
-    function<void()> jobFunction;
+    PRIORITY priority = PRIORITY::LOW;
+    STATUS status = STATUS::PENDING;
+    function<void()> callback;
     long sequence = 0; // input order, set by the scheduler
 
     bool operator < (const Job& other) const {
@@ -37,63 +38,57 @@ class Job {
         }
         return sequence > other.sequence; // same priority -> earlier job first
     }
-    Job() : jobId(0), priority(PRIORITY::LOW), jobName(""), status(STATUS::PENDING), jobFunction(nullptr) {}
-    Job(int id, PRIORITY prio, const string& name, function<void()> func)
-        : jobId(id), priority(prio), jobName(name), jobFunction(func) {
-            status = STATUS::PENDING;
-        }
-
-    Job(const Job& other)
-        : jobId(other.jobId), priority(other.priority), jobName(other.jobName), status(other.status), jobFunction(other.jobFunction), sequence(other.sequence) {}
-    Job& operator=(const Job& other) = default;
+    Job() = default;
+    Job(int id, PRIORITY prio, string name, function<void()> func)
+        : id(id), jobName(std::move(name)), priority(prio), callback(std::move(func)) {}
 };
-
 
 class JobScheduler {
     private:
         priority_queue<Job> jobQueue;
         unordered_map<int, Job> jobMap; // to keep track of jobs by their ID
-        bool isRunning = false;
-        thread executeThread;
-        mutex mtx;              // protects jobQueue, jobMap, isRunning
+        bool is_running = false;
+        thread worker_thread;
+        mutex mtx;              // protects jobQueue, jobMap, is_running
         condition_variable cv;  // wakes the worker when a job is added / on shutdown
         long nextSequence = 0;
     public:
 
     JobScheduler() {
-       isRunning = true;
-       executeThread = thread(&JobScheduler::executeJob, this);
+       is_running = true;
+       worker_thread = thread(&JobScheduler::executeJob, this);
     }
 
     ~JobScheduler() {
         {
             lock_guard<mutex> lock(mtx);
-            isRunning = false;
+            is_running = false;
         }
         cv.notify_all();
-        if (executeThread.joinable()) {
-            executeThread.join();
+        if (worker_thread.joinable()) {
+            worker_thread.join();
         }
     }
 
-    int addJob(Job& job){
+    int addJob(Job job){ // by value: caller's Job is not modified
+        int id = job.id;
         {
             lock_guard<mutex> lock(mtx);
-            if(jobMap.find(job.jobId) != jobMap.end()){
+            if(jobMap.find(id) != jobMap.end()){
                 throw invalid_argument("Job ID already exists");
             }
             job.status = STATUS::PENDING;
             job.sequence = nextSequence++;
-            jobQueue.push(job);
-            jobMap[job.jobId] = job;
+            jobMap.emplace(id, job);
+            jobQueue.push(std::move(job));
         }
         cv.notify_one();
-        return job.jobId;
+        return id;
     }
 
-    STATUS getStatus(int jobId){
+    STATUS getStatus(int id){
         lock_guard<mutex> lock(mtx);
-        auto it = jobMap.find(jobId);
+        auto it = jobMap.find(id);
         if(it == jobMap.end()){
             throw invalid_argument("Job ID not found");
         }
@@ -103,23 +98,31 @@ class JobScheduler {
     private:
         void executeJob() {
             unique_lock<mutex> lock(mtx);
-            while(true){
-                cv.wait(lock, [this]{ return !isRunning || !jobQueue.empty(); });
+            while(true) {
+                // "Sleep until there's a reason to wake up: either a job has arrived, or the scheduler is shutting down."
+                cv.wait(lock, [this]{ return !is_running || !jobQueue.empty(); });
                 if(jobQueue.empty()) break; // stopped and nothing left to run
 
                 Job job = jobQueue.top(); jobQueue.pop();
-                jobMap[job.jobId].status = STATUS::RUNNING;
-                cout<<"job "<<job.jobId<<" status: "<<(int)STATUS::RUNNING<<"\n";
+                jobMap.at(job.id).status = STATUS::RUNNING;
+                cout<<"job "<<job.id<<" status: "<<(int)STATUS::RUNNING<<"\n";
 
+                STATUS currentStatus = STATUS::FAILED; // overwritten below
                 lock.unlock();          // don't hold the lock while the job runs
-                if (job.jobFunction) job.jobFunction();
+                try {
+                    if (job.callback) job.callback();
+                    currentStatus = STATUS::COMPLETED;
+                } catch (const exception& e) {
+                    cerr << "Job " << job.id << " failed: " << e.what() << endl;
+                } catch (...) {
+                    cerr << "Job " << job.id << " failed with unknown exception." << endl;
+                }
                 lock.lock();
 
-                jobMap[job.jobId].status = STATUS::COMPLETED;
+                jobMap.at(job.id).status = currentStatus;
             }
         }
 };
-
 
 int main()
 {
